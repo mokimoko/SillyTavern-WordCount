@@ -6,6 +6,7 @@ What it says on the tin. Displays a small widget that calculates a chat's word c
 
 - The widget appears in the bottom-right corner of your chat.
 - **Click** to cycle between word count and token count.
+- **Drag** to move the badge. It remembers edge spacing or relative placement as the window size or zoom changes.
 - Use `/wordcount` or `/wc` to toggle visibility.
 
 ## Changelog

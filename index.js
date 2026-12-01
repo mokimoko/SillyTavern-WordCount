@@ -36,6 +36,7 @@ function saveBadgePosition(position) {
         extension_settings[MODULE_NAME] = {};
     }
     extension_settings[MODULE_NAME].badgePosition = {
+        ...position,
         x: Math.round(position.x),
         y: Math.round(position.y),
     };
