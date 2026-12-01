@@ -1,6 +1,9 @@
 // Pointer dragging for the Word Count badge, with click/drag disambiguation.
 
-const EDGE_GAP = 8;
+import {
+    getBadgePositionRange, clampBadgePosition, captureBadgePosition, resolveBadgePosition,
+} from './badgePosition.js';
+
 const DRAG_THRESHOLD = 4;
 
 export function makeDraggableBadge(element, { readPosition, writePosition, onClick }) {
@@ -10,27 +13,45 @@ export function makeDraggableBadge(element, { readPosition, writePosition, onCli
     let drag = null;
     let suppressClick = false;
     let suppressTimer = null;
+    let layoutFrame = null;
+    let preferredPosition = readPosition?.();
 
-    const clamp = (x, y) => ({
-        x: Math.max(EDGE_GAP, Math.min(x, window.innerWidth - element.offsetWidth - EDGE_GAP)),
-        y: Math.max(EDGE_GAP, Math.min(y, window.innerHeight - element.offsetHeight - EDGE_GAP)),
-    });
+    const getRange = () => getBadgePositionRange(
+        element.offsetWidth, element.offsetHeight, window.innerWidth, window.innerHeight,
+    );
     const setPosition = (x, y) => {
-        const position = clamp(x, y);
-        element.style.left = `${Math.round(position.x)}px`;
-        element.style.top = `${Math.round(position.y)}px`;
+        const position = clampBadgePosition({ x, y }, getRange());
+        element.style.left = `${position.x}px`;
+        element.style.top = `${position.y}px`;
         element.style.right = 'auto';
         element.style.bottom = 'auto';
         return position;
     };
+    const rememberPosition = position => {
+        preferredPosition = captureBadgePosition(position, getRange(), preferredPosition);
+        writePosition?.(preferredPosition);
+    };
     const applySavedPosition = () => {
-        const position = readPosition?.();
-        if (Number.isFinite(position?.x) && Number.isFinite(position?.y)) {
+        // Hidden badges have no measurable size. Wait until they are shown.
+        if (drag || !element.offsetWidth || !element.offsetHeight) return;
+        let position = resolveBadgePosition(preferredPosition, getRange());
+        if (!position && Number.isFinite(preferredPosition?.x) && Number.isFinite(preferredPosition?.y)) {
+            position = setPosition(preferredPosition.x, preferredPosition.y);
+            rememberPosition(position);
+        } else if (position) {
             setPosition(position.x, position.y);
         }
     };
+    const queuePositionCheck = () => {
+        if (layoutFrame !== null) return;
+        layoutFrame = requestAnimationFrame(() => {
+            layoutFrame = null;
+            applySavedPosition();
+        });
+    };
 
-    element.addEventListener('pointerdown', event => {
+    const onPointerDown = event => {
+        if (drag) return;
         if (event.pointerType === 'mouse' && event.button !== 0) return;
         const rect = element.getBoundingClientRect();
         drag = {
@@ -42,9 +63,9 @@ export function makeDraggableBadge(element, { readPosition, writePosition, onCli
             moved: false,
         };
         element.setPointerCapture?.(event.pointerId);
-    });
+    };
 
-    element.addEventListener('pointermove', event => {
+    const onPointerMove = event => {
         if (!drag || event.pointerId !== drag.pointerId) return;
         if (!drag.moved) {
             const distance = Math.hypot(event.clientX - drag.pointerX, event.clientY - drag.pointerY);
@@ -54,7 +75,7 @@ export function makeDraggableBadge(element, { readPosition, writePosition, onCli
         }
         event.preventDefault();
         setPosition(event.clientX - drag.offsetX, event.clientY - drag.offsetY);
-    });
+    };
 
     const endDrag = event => {
         if (!drag || event.pointerId !== drag.pointerId) return;
@@ -62,18 +83,17 @@ export function makeDraggableBadge(element, { readPosition, writePosition, onCli
         if (drag.moved) {
             const rect = element.getBoundingClientRect();
             const position = setPosition(rect.left, rect.top);
-            writePosition?.(position);
+            rememberPosition(position);
             suppressClick = true;
             clearTimeout(suppressTimer);
             suppressTimer = setTimeout(() => { suppressClick = false; }, 250);
         }
         drag = null;
         element.classList.remove('wc-dragging');
+        queuePositionCheck();
     };
 
-    element.addEventListener('pointerup', endDrag);
-    element.addEventListener('pointercancel', endDrag);
-    element.addEventListener('click', event => {
+    const onClickEvent = event => {
         if (suppressClick) {
             suppressClick = false;
             clearTimeout(suppressTimer);
@@ -82,13 +102,31 @@ export function makeDraggableBadge(element, { readPosition, writePosition, onCli
             return;
         }
         onClick?.();
-    });
-    window.addEventListener('resize', () => {
-        if (element.style.left) {
-            const rect = element.getBoundingClientRect();
-            setPosition(rect.left, rect.top);
-        }
-    });
+    };
 
-    requestAnimationFrame(applySavedPosition);
+    element.addEventListener('pointerdown', onPointerDown);
+    element.addEventListener('pointermove', onPointerMove);
+    element.addEventListener('pointerup', endDrag);
+    element.addEventListener('pointercancel', endDrag);
+    element.addEventListener('click', onClickEvent);
+    window.addEventListener('resize', queuePositionCheck);
+
+    const resizeObserver = typeof ResizeObserver === 'function' ? new ResizeObserver(queuePositionCheck) : null;
+    resizeObserver?.observe(element);
+    queuePositionCheck();
+
+    return () => {
+        element.removeEventListener('pointerdown', onPointerDown);
+        element.removeEventListener('pointermove', onPointerMove);
+        element.removeEventListener('pointerup', endDrag);
+        element.removeEventListener('pointercancel', endDrag);
+        element.removeEventListener('click', onClickEvent);
+        window.removeEventListener('resize', queuePositionCheck);
+        resizeObserver?.disconnect();
+        if (layoutFrame !== null) cancelAnimationFrame(layoutFrame);
+        clearTimeout(suppressTimer);
+        if (drag && element.hasPointerCapture?.(drag.pointerId)) element.releasePointerCapture(drag.pointerId);
+        element.classList.remove('wc-dragging');
+        delete element.dataset.wcDraggable;
+    };
 }
